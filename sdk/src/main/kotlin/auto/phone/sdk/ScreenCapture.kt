@@ -97,15 +97,17 @@ private class CaptureEncoder(
                 stopEncoder()
                 val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 codec = encoder
-                encoder.setCallback(encoderCallback(session), handler)
-                val codecFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, format.width, format.height).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, format.fps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                }
-                encoder.configure(codecFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val callback = encoderCallback(session)
+                encoder.setCallback(callback, handler)
+                configureWithFallback(
+                    configure = { withProfile ->
+                        encoder.configure(encoderFormat(format, bitRate, withProfile), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    },
+                    reset = {
+                        encoder.reset()
+                        encoder.setCallback(callback, handler) // reset() returns the codec to its uninitialized state.
+                    },
+                )
                 val target = encoder.createInputSurface()
                 surface = target
                 encoder.start()
@@ -227,4 +229,54 @@ private class CaptureEncoder(
             if (codec === encoder) fail(error)
         }
     }
+}
+
+/**
+ * Configures an encoder with the baseline profile and a matching level. An encoder that refuses both
+ * is reset and configured once more with its own defaults.
+ */
+internal fun configureWithFallback(configure: (withProfile: Boolean) -> Unit, reset: () -> Unit) {
+    try {
+        configure(true)
+    } catch (error: RuntimeException) {
+        // IllegalArgumentException for a refused key, MediaCodec.CodecException for a refused configuration.
+        if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
+        reset()
+        configure(false)
+    }
+}
+
+private fun encoderFormat(format: VideoFormat, bitRate: Int, withProfile: Boolean): MediaFormat =
+    MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, format.width, format.height).apply {
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+        setInteger(MediaFormat.KEY_FRAME_RATE, format.fps)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        if (withProfile) {
+            // The OMX encoders of Android 10 refuse a profile without a level.
+            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            setInteger(MediaFormat.KEY_LEVEL, avcLevel(format, bitRate))
+        }
+    }
+
+private class AvcLimits(val level: Int, val frameMacroblocks: Int, val macroblocksPerSecond: Int, val kbps: Int)
+
+private val AVC_LIMITS = listOf(
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel3, 1620, 40_500, 10_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel31, 3600, 108_000, 14_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel32, 5120, 216_000, 20_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel4, 8192, 245_760, 20_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel42, 8704, 522_240, 50_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel5, 22_080, 589_824, 135_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel51, 36_864, 983_040, 240_000),
+    AvcLimits(MediaCodecInfo.CodecProfileLevel.AVCLevel52, 36_864, 2_073_600, 240_000),
+)
+
+/** The lowest listed H.264 level (ITU-T H.264 table A-1) that fits the frame size, rate and bitrate. */
+internal fun avcLevel(format: VideoFormat, bitRate: Int): Int {
+    val frame = ((format.width + 15) / 16) * ((format.height + 15) / 16)
+    val kbps = (bitRate.toLong() + 999) / 1000
+    return AVC_LIMITS.firstOrNull {
+        frame <= it.frameMacroblocks && frame * format.fps <= it.macroblocksPerSecond && kbps <= it.kbps
+    }?.level ?: MediaCodecInfo.CodecProfileLevel.AVCLevel52
 }
