@@ -21,6 +21,9 @@ dependencies {
 The AAR resolves the protocol engine JAR and its dependencies via Maven
 metadata. See the [module layout](../README.md#modules) for source builds.
 
+Minified apps need no extra keep rules: the protocol engine JAR carries the R8
+rule its Protobuf messages need.
+
 ## Choose a route
 
 | Route | What the app provides |
