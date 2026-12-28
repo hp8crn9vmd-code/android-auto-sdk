@@ -19,7 +19,7 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
       - name: Install Android build packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
       - name: Build and test SDK
         run: ./gradlew :aap:build :sdk:test :sdk:assembleRelease
       - name: Stage Maven artifacts
