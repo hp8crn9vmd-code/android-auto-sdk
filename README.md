@@ -11,6 +11,10 @@ an Android screen with the user's MediaProjection consent.
 | [`:aap`](aap) | `auto.phone:aap:0.1.0` | Pure Kotlin/JVM protocol engine. AAP framing, TLS, service discovery, media and input channels, WPP bootstrap and Protobuf definitions. |
 | [`:sdk`](sdk) | `auto.phone:android-auto-sdk:0.1.0` | Android AAR. USB accessory, TCP and native wireless routes, session lifecycle, AVC/PCM APIs, screen capture, input reports, guidance and media status for the car's displays, and optional car sensors/mic. |
 
+[`example`](example) is a small app that projects the phone's screen and sound
+to a head unit on the desktop. [`tools/emulator`](tools/emulator) tests it on
+an Android emulator. Neither is published.
+
 ## Build
 
 Use JDK 17+, Android SDK 35, and Android Build Tools 36.0.0. The Android
@@ -34,7 +38,16 @@ microphone PCM on supported head units. The built-in screen-capture helper
 captures video and, if asked, the sound of the phone's apps. The host
 controls video content and input dispatch.
 
-The protocol and SDK test suites use a simulated head unit. USB accessory
+The protocol and SDK test suites use a simulated head unit. CI also runs the
+example app on Android 10 and Android 15 emulators, and checks consent, the
+encoded picture, touch, sound, a layout change and a reconnect:
+
+```sh
+./gradlew :emulator:installDist :example:assembleDebug
+tools/emulator/run.sh   # needs a running pixel_2 emulator, adb and ffmpeg
+```
+
+No test here uses a real car. USB accessory
 and native wireless routes require validation on the Android device and
 head unit you intend to support. The host supplies an authorized phone
 identity. Head units that only accept partner-issued identities or require

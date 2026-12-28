@@ -29,3 +29,46 @@ jobs:
           name: android-auto-phone-sdk
           path: ${{ runner.temp }}/android-auto-maven
           if-no-files-found: error
+
+  emulator:
+    name: Android ${{ matrix.api }} (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 29, target: default, variant: debug }
+          - { api: 35, target: google_apis, variant: release }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android build packages
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
+      - name: Install ffmpeg, which checks the encoded picture
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the head unit and the example app
+        run: ./gradlew :emulator:installDist :example:assemble${{ matrix.variant == 'release' && 'Release' || 'Debug' }}
+      - name: Test on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          EXAMPLE_VARIANT: ${{ matrix.variant }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_2 # The picture check knows the shape of this screen.
+          # Pinned: the latest emulator sometimes arrives as a broken archive.
+          emulator-build: 16970787
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: tools/emulator/run.sh

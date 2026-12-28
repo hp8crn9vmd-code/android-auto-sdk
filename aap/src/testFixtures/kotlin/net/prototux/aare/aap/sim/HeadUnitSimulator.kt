@@ -82,6 +82,7 @@ import net.prototux.aare.aap.InputMsg
 import net.prototux.aare.aap.MediaMsg
 import net.prototux.aare.aap.MediaPlaybackMsg
 import net.prototux.aare.aap.NavStatusMsg
+import net.prototux.aare.aap.PinStore
 import net.prototux.aare.aap.SensorMsg
 import net.prototux.aare.aap.Transport
 import net.prototux.aare.aap.cert.SelfSignedCertificate
@@ -125,13 +126,16 @@ class HeadUnitSimulator(
     private val plaintextDiscovery: Boolean = false,
     /** False: stays silent on video focus requests, like a car that waits for video first (#162). */
     private val answerVideoFocus: Boolean = true,
+    /** The head unit's own certificate. */
+    val huCert: SelfSignedCertificate.Generated = SelfSignedCertificate.generate("AARE simulated head unit"),
+    /** The phone certificates it accepts, under the key "loopback". */
+    phonePins: PinStore = pinPeer(loopbackPhone.certificate),
 ) {
     /** False when encoding like a proto3 head unit: fields set to 0 are not written. */
     private val writeZeros = !omitZeroFields
-    val huCert = SelfSignedCertificate.generate("AARE simulated head unit")
     private val cryptor = Cryptor(
         huCert.certificate, huCert.keyPair.private, client = true,
-        pins = pinPeer(loopbackPhone.certificate), peerKey = "loopback",
+        pins = phonePins, peerKey = "loopback",
     )
     @Volatile private var tlsUp = false
     private val reader = FrameReader(transport.input) { if (tlsUp) cryptor else null }
@@ -194,6 +198,8 @@ class HeadUnitSimulator(
     val navStatuses = LinkedBlockingQueue<NavigationStatus.NavigationStatusEnum>()
     /** Where the next turn is, as the phone sent it, in order. */
     val navPositions = LinkedBlockingQueue<NavigationCurrentPosition>()
+    /** Audio focus requests the phone sent, in order. */
+    val audioFocusRequests = LinkedBlockingQueue<AudioFocusRequestType>()
     /** Tracks and playback states the phone sent, in order. */
     val tracks = LinkedBlockingQueue<MediaPlaybackMetadata>()
     val playbackStates = LinkedBlockingQueue<MediaPlaybackStatus>()
@@ -314,6 +320,7 @@ class HeadUnitSimulator(
             }
             ControlMsg.AUDIO_FOCUS_REQUEST -> {
                 val req = AudioFocusRequest.parseFrom(m.bodyBytes())
+                audioFocusRequests.add(req.audioFocusType)
                 val state = when (req.audioFocusType) {
                     AudioFocusRequestType.AUDIO_FOCUS_RELEASE -> AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS
                     AudioFocusRequestType.AUDIO_FOCUS_GAIN_TRANSIENT, AudioFocusRequestType.AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK ->

@@ -1,5 +1,7 @@
 # Integrate the Android Auto phone SDK
 
+The [example app](../example) puts these steps together for screen capture.
+
 ## Add the artifacts
 
 Build with JDK 17 or newer, Android platform 35, and Build Tools 36.0.0. The

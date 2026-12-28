@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "android-auto-sdk"
-include(":aap", ":sdk")
+include(":aap", ":sdk", ":example", ":emulator")
+project(":emulator").projectDir = file("tools/emulator")
