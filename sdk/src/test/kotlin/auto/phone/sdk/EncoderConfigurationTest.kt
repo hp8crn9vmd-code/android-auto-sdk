@@ -44,4 +44,13 @@ class EncoderConfigurationTest {
             configureWithFallback({ throw IllegalStateException() }, {})
         }
     }
+
+    @Test
+    fun defaultBitrateFollowsTheResolution() {
+        assertEquals(2_000_000, defaultBitRate(VideoFormat(800, 480, 30)))
+        assertEquals(3_317_760, defaultBitRate(VideoFormat(1280, 720, 30)))
+        assertEquals(6_000_000, defaultBitRate(VideoFormat(1280, 720, 60)))
+        assertEquals(7_464_960, defaultBitRate(VideoFormat(1920, 1080, 30)))
+        assertEquals(8_000_000, defaultBitRate(VideoFormat(3840, 2160, 60)))
+    }
 }

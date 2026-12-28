@@ -151,6 +151,15 @@ class ProjectionSession private constructor(
         return ProjectionDiagnostics(state, video?.focused == true, video?.pendingFrames ?: 0, video?.droppedFrames ?: 0, video?.ackLatencyMs ?: 0)
     }
 
+    /** How the car keeps up with the video, for [AdaptiveBitrate] or a policy of your own. */
+    fun videoLink(): VideoLink {
+        val video = active?.video ?: return VideoLink(false, 0, 0, 0, 0)
+        // A car that stopped answering leaves nothing to measure, except one that drops late frames by
+        // design: there a full socket still shows.
+        val measurable = video.started && video.focused && (!video.ackless || video.dropsOverflow)
+        return VideoLink(measurable, video.pendingFrames, video.congestionDrops, video.ackLatencyMs, video.sendLatencyMs)
+    }
+
     /** Supplies AVC parameter sets. The SDK owns a copy. */
     fun sendVideoConfig(data: ByteArray) {
         val video = active?.video ?: return

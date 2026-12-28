@@ -22,6 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ScreenCapture {
     /**
+     * [bitRate] is the most the video uses; null picks one for the car's resolution. While the link is
+     * congested the encoder goes lower, see [AdaptiveBitrate].
+     *
      * [playbackAudio] also sends what the phone's apps play to the car. It needs the RECORD_AUDIO permission and
      * [AudioStreamType.AUDIO_STREAM_MEDIA] in [ProjectionConfig.audioStreams], and the SDK then handles that
      * stream and its audio focus. Android leaves out apps that forbid capture, and the phone's own speaker keeps
@@ -33,11 +36,11 @@ object ScreenCapture {
         route: ProjectionRoute,
         config: ProjectionConfig,
         listener: ProjectionListener,
-        bitRate: Int = 5_000_000,
+        bitRate: Int? = null,
         playbackAudio: Boolean = false,
         onCaptureError: (Exception) -> Unit = {},
     ): ProjectionSession {
-        require(densityDpi > 0 && bitRate > 0)
+        require(densityDpi > 0 && (bitRate == null || bitRate > 0))
         require(!playbackAudio || AudioStreamType.AUDIO_STREAM_MEDIA in config.audioStreams) { "enable the media audio stream" }
         val capture = CaptureEncoder(projection, densityDpi, bitRate, onCaptureError)
         val session = ProjectionSession.start(route, config, object : ProjectionListener by listener {
@@ -88,7 +91,7 @@ object ScreenCapture {
 private class CaptureEncoder(
     private val projection: MediaProjection,
     private val densityDpi: Int,
-    private val bitRate: Int,
+    private val maximumBitRate: Int?,
     private val onError: (Exception) -> Unit,
 ) {
     private val thread = HandlerThread("aa-screen-encoder").apply { start() }
@@ -125,9 +128,13 @@ private class CaptureEncoder(
             if (!finished.get()) guarded {
                 registerCallback()
                 stopEncoder()
+                val bitRate = maximumBitRate ?: defaultBitRate(format)
                 val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 codec = encoder
-                val callback = encoderCallback(session)
+                val adaptive = AdaptiveBitrate(bitRate) { next ->
+                    runCatching { encoder.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, next) }) }
+                }
+                val callback = encoderCallback(session, adaptive)
                 encoder.setCallback(callback, handler)
                 configureWithFallback(
                     configure = { withProfile ->
@@ -268,7 +275,7 @@ private class CaptureEncoder(
         finish()
     }
 
-    private fun encoderCallback(session: ProjectionSession) = object : MediaCodec.Callback() {
+    private fun encoderCallback(session: ProjectionSession, adaptive: AdaptiveBitrate) = object : MediaCodec.Callback() {
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
 
         override fun onOutputBufferAvailable(encoder: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
@@ -285,6 +292,7 @@ private class CaptureEncoder(
                     } else {
                         val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                         if (session.sendVideo(bytes, info.presentationTimeUs.coerceAtLeast(0), keyFrame) && keyFrame) keyFrameDue = false
+                        adaptive.onFrame(session)
                     }
                 } finally {
                     encoder.releaseOutputBuffer(index, false)
@@ -334,6 +342,8 @@ private fun encoderFormat(format: VideoFormat, bitRate: Int, withProfile: Boolea
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
         setInteger(MediaFormat.KEY_FRAME_RATE, format.fps)
+        // A 60 Hz phone would otherwise send a car 60 frames where it asked for 30.
+        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, format.fps.toFloat())
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         if (withProfile) {
             // The OMX encoders of Android 10 refuse a profile without a level.
@@ -341,6 +351,19 @@ private fun encoderFormat(format: VideoFormat, bitRate: Int, withProfile: Boolea
             setInteger(MediaFormat.KEY_LEVEL, avcLevel(format, bitRate))
         }
     }
+
+/**
+ * About 0.12 bits per pixel: sharp text within what cars are specified for; more makes some decoders stall.
+ * The figures are those of AARE's VideoEncoder (GPL-3.0, see README.md).
+ */
+internal fun defaultBitRate(format: VideoFormat): Int {
+    val maximum = when {
+        minOf(format.width, format.height) <= 480 -> 4_000_000
+        minOf(format.width, format.height) <= 720 -> 6_000_000
+        else -> 8_000_000
+    }
+    return (format.width.toLong() * format.height * format.fps * 12 / 100).coerceIn(2_000_000, maximum.toLong()).toInt()
+}
 
 private class AvcLimits(val level: Int, val frameMacroblocks: Int, val macroblocksPerSecond: Int, val kbps: Int)
 

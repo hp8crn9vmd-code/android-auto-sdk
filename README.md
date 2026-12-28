@@ -47,8 +47,8 @@ The protocol engine and Gradle wrapper were extracted from [AARE at
 The standalone build and peer-authentication behavior were adapted for this
 SDK. The project is distributed under the [GNU GPL v3](LICENSE).
 The margin and touch rules (`VideoLayout`, `CarTouch`), the timing of
-captured sound (`PlaybackFeed`) and the guidance messages (`Guidance`) are
-adapted from
+captured sound (`PlaybackFeed`), the guidance messages (`Guidance`) and the
+bitrate control (`AdaptiveBitrate`) are adapted from
 [AARE at `56ffb52`](https://github.com/prototux/AARE), and the GL drawing in
 `FrameCompositor` from DroidCar, Copyright (C) 2026 ezn24. Both are under the
 GPL.

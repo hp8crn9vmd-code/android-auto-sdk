@@ -131,6 +131,10 @@ For an app with an existing encoder, send Annex B AVC access units with
 and frame rate, and request a fresh key frame when focus returns.
 `sendVideo` copies the payload, and the engine bounds its media backlog.
 `diagnostics()` provides the current event and video queue/ACK counters.
+To follow the speed of the link, create an `AdaptiveBitrate` in each
+`onVideoFormat`, call its `onFrame(session)` after every `sendVideo`, and give
+your encoder the bitrates it applies. `ScreenCapture` does this by itself,
+below a maximum that you can set with `bitRate`.
 Enable audio streams explicitly in `ProjectionConfig`. Feed PCM in the
 reported format after the stream and focus are ready. Use the car microphone
 only after enabling the channel and asking for it with `requestMicrophone`.
