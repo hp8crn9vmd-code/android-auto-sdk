@@ -1,0 +1,89 @@
+# Publishes the version in build.gradle.kts, with docs/release-notes/<version>.md as its description.
+# Started by hand only: Actions > Release > Run workflow.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release (off only builds and checks it)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version, its notes and the tests of this commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Run this on main."; exit 1; }
+          version=$(sed -nE 's/^    version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' build.gradle.kts)
+          [[ -n "$version" ]] || { echo "::error::No version in build.gradle.kts."; exit 1; }
+          [[ -s "docs/release-notes/$version.md" ]] || { echo "::error::Write docs/release-notes/$version.md first."; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already released. Raise the version in build.gradle.kts."; exit 1
+          fi
+          # The emulator tests are in that workflow.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android-sdk.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
+          (( passed > 0 )) || { echo "::error::The Android Auto SDK workflow has not passed on this commit yet."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android build packages
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
+      - name: Test and build the Maven files
+        run: ./gradlew :aap:build :sdk:test :aap:publishToMavenLocal :sdk:publishToMavenLocal "-Dmaven.repo.local=$RUNNER_TEMP/maven"
+      - name: Pack the release
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          mkdir release
+          zip="android-auto-sdk-$VERSION-maven.zip"
+          cp LICENSE README.md "$RUNNER_TEMP/maven/"
+          (cd "$RUNNER_TEMP/maven" && zip -qr "$GITHUB_WORKSPACE/release/$zip" auto LICENSE README.md)
+          for file in "aap/$VERSION/aap-$VERSION.jar" "android-auto-sdk/$VERSION/android-auto-sdk-$VERSION.aar"; do
+            unzip -l "release/$zip" "auto/phone/$file"
+          done
+          cp "docs/release-notes/$VERSION.md" release/notes.md
+          printf '\nSHA-256 of the zip: `%s`\n' "$(sha256sum "release/$zip" | cut -d' ' -f1)" >> release/notes.md
+          cat release/notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "android-auto-sdk-$VERSION-maven.zip" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Android Auto SDK $VERSION" --notes-file notes.md
