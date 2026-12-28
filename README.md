@@ -1,49 +1,48 @@
 # Android Auto SDK
 
-Standalone Kotlin/JVM implementation of the phone side of Android Auto
-Projection (AAP), extracted from AARE. The `:aap` module targets JVM 17 and
-includes AAP framing, TLS session setup, service discovery, channel management,
-Protobuf definitions, and handlers for media, input, sensors, and navigation.
+Implement phone-side Android Auto Projection (AAP) in an Android app. The
+SDK exposes media channels and car input to the app, or captures video from
+an Android screen with the user's MediaProjection consent.
 
-## Build and test
+## Modules
 
-Install JDK 17 or newer and run:
+| Module | Artifact | Purpose |
+| --- | --- | --- |
+| [`:aap`](aap) | `auto.phone:aap:0.1.0` | Pure Kotlin/JVM protocol engine. AAP framing, TLS, service discovery, media and input channels, WPP bootstrap and Protobuf definitions. |
+| [`:sdk`](sdk) | `auto.phone:android-auto-sdk:0.1.0` | Android AAR. USB accessory, TCP and native wireless routes, session lifecycle, AVC/PCM APIs, screen capture, input reports, and optional car sensors/mic. |
+
+## Build
+
+Use JDK 17+, Android SDK 35, and Android Build Tools 36.0.0. The Android
+library targets devices on Android 10 (API 29) or later.
 
 ```sh
-./gradlew :aap:build
+./gradlew :aap:test :sdk:test :sdk:assembleRelease
+./gradlew :aap:publishToMavenLocal :sdk:publishToMavenLocal
 ```
 
-The build generates the Java Lite Protobuf classes and packages
-`aap/build/libs/aap.jar`. The test suite includes a virtual head unit that
-exercises the phone-side session over loopback TCP.
+The outputs are `sdk/build/outputs/aar/sdk-release.aar` and
+`aap/build/libs/aap-0.1.0.jar`. Prefer the Maven artifacts so Gradle can
+resolve their transitive dependencies automatically.
 
-## Integrate with an Android application
+## Integrate
 
-Include `aap/` as a Gradle subproject, carrying over its Kotlin, Protobuf, and
-version catalog configuration. Add `implementation(project(":aap"))` to
-the Android app. Start with these entry points in `net.prototux.aare.aap`:
+Start with the [integration guide](docs/INTEGRATION.md) for the SDK API,
+permissions, certificate trust, and NewEra-style encoded-frame integration.
+Video is H.264. The application can supply PCM audio and receive car
+microphone PCM on supported head units. The built-in screen-capture helper
+captures video. The host controls video content, audio capture and input
+dispatch.
 
-1. Use `SocketTransport` for an existing TCP connection or implement
-   `Transport` over the Android USB accessory streams. The `wireless` package
-   contains the Wi-Fi Projection Protocol bootstrap. Android Bluetooth and
-   Wi-Fi connection management belongs to the application.
-2. Create an `AapSession` with the transport, a `PhoneIdentity`, a
-   `PhoneDescription`, and your `Callbacks`. Call `start()` to establish the
-   session and `stop()` to request orderly teardown.
-3. In `onServiceDiscovery`, select the supported services. Use
-   `VideoChannel` to send encoded video and `InputChannel` to receive
-   touch and button events. Screen rendering, display capture, and encoding
-   belong to the application.
-
-The integration supplies the phone's TLS identity. Peer authentication uses
-platform trust by default, or the certificate pins supplied through
-`SessionOptions`. Application messages received in plaintext after TLS is
-established are discarded. Older head units that send service discovery in
-plaintext will therefore time out during discovery.
+The protocol and SDK test suites use a simulated head unit. USB accessory
+and native wireless routes require validation on the Android device and
+head unit you intend to support. The host supplies an authorized phone
+identity. Head units that only accept partner-issued identities or require
+plaintext service discovery after TLS can refuse a session.
 
 ## Source and license
 
-The module and Gradle wrapper were extracted from [AARE at
+The protocol engine and Gradle wrapper were extracted from [AARE at
 `9a82bb0`](https://github.com/prototux/AARE/tree/9a82bb056faf87413f98d423982bdc592669ccd6).
 The standalone build and peer-authentication behavior were adapted for this
 SDK. The project is distributed under the [GNU GPL v3](LICENSE).

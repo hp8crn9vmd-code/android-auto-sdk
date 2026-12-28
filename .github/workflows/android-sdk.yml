@@ -1,0 +1,31 @@
+name: Android Auto SDK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android build packages
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
+      - name: Build and test SDK
+        run: ./gradlew :aap:build :sdk:test :sdk:assembleRelease
+      - name: Stage Maven artifacts
+        run: ./gradlew :aap:publishToMavenLocal :sdk:publishToMavenLocal "-Dmaven.repo.local=$RUNNER_TEMP/android-auto-maven"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-auto-phone-sdk
+          path: ${{ runner.temp }}/android-auto-maven
+          if-no-files-found: error

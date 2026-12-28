@@ -1,9 +1,11 @@
 // The Android Auto Projection protocol, phone side: framing, TLS, control channel and service
 // channels. Pure JVM so it can be unit-tested and driven by a simulated head unit on the desktop.
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    id("org.jetbrains.kotlin.jvm")
     alias(libs.plugins.protobuf)
     `java-library`
+    `java-test-fixtures`
+    `maven-publish`
 }
 
 java {
@@ -29,4 +31,20 @@ dependencies {
     api(libs.protobuf.javalite)
     api(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
+}
+
+java.withSourcesJar()
+
+
+publishing {
+    publications {
+        create<MavenPublication>("aap") {
+            from(components["java"])
+        }
+    }
+}
+
+(components["java"] as AdhocComponentWithVariants).apply {
+    withVariantsFromConfiguration(configurations.testFixturesApiElements.get()) { skip() }
+    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements.get()) { skip() }
 }

@@ -23,6 +23,7 @@ import aap_protobuf.shared.MessageStatusOuterClass.MessageStatus
 import com.google.protobuf.CodedInputStream
 import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.MessageLite
+import java.net.SocketTimeoutException
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
@@ -251,7 +252,7 @@ class AapSession(
         Thread(::writeLoop, "aap-writer").apply { isDaemon = true; priority = Thread.MAX_PRIORITY - 1 }.start()
         // The head unit opens with a version request; if nothing comes at all, give up.
         schedule({
-            if (state == State.VERSION) fail("no version request from head unit", null)
+            if (state == State.VERSION) failTimeout("no version request from head unit")
         }, 15, TimeUnit.SECONDS)
         log.i("session started on ${transport.name}")
     }
@@ -555,7 +556,7 @@ class AapSession(
         state = State.HANDSHAKE
         cryptor.beginHandshake()
         schedule({
-            if (state == State.HANDSHAKE) fail("TLS handshake did not complete (head unit rejected our certificate?)", null)
+            if (state == State.HANDSHAKE) failTimeout("TLS handshake did not complete (head unit rejected our certificate?)")
         }, 15, TimeUnit.SECONDS)
     }
 
@@ -575,7 +576,7 @@ class AapSession(
                 (cryptor.peerCertificates.firstOrNull()?.subjectX500Principal?.name ?: "none"))
             // A head unit that goes silent after TLS (no AUTH_COMPLETE) would otherwise hang the
             // reader forever: the version/handshake timers don't cover the AUTH state.
-            schedule({ if (state == State.AUTH) fail("no AUTH_COMPLETE after the TLS handshake", null) }, 10, TimeUnit.SECONDS)
+            schedule({ if (state == State.AUTH) failTimeout("no AUTH_COMPLETE after the TLS handshake") }, 10, TimeUnit.SECONDS)
         }
     }
 
@@ -604,7 +605,7 @@ class AapSession(
         }
         sendControl(ControlMsg.SERVICE_DISCOVERY_REQUEST, req.build())
         schedule({
-            if (state == State.DISCOVERY) fail("no service discovery response", null)
+            if (state == State.DISCOVERY) failTimeout("no service discovery response")
         }, 10, TimeUnit.SECONDS)
     }
 
@@ -712,7 +713,7 @@ class AapSession(
             if (closed.get()) return@scheduleWithFixedDelay
             if (options.sendPings) sendPing()
             val silent = now() - lastInboundMs
-            if (silent > (if (pingEvidence) deadAfterMs else 60_000L)) fail("head unit silent for $silent ms", null)
+            if (silent > (if (pingEvidence) deadAfterMs else 60_000L)) failTimeout("head unit silent for $silent ms")
         }, pingIntervalMs, pingIntervalMs, TimeUnit.MILLISECONDS)
     }
 
@@ -748,6 +749,8 @@ class AapSession(
     }
 
     // ------------------------------------------------------------------ teardown
+
+    private fun failTimeout(reason: String) = fail(reason, SocketTimeoutException(reason))
 
     private fun fail(reason: String, error: Throwable?) {
         if (closed.get()) return
