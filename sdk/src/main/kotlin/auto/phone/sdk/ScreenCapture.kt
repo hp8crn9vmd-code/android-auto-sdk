@@ -168,18 +168,19 @@ private class CaptureEncoder(
     /** Moves the captured screen to a layout the car changed while streaming. */
     fun place(layout: VideoLayout) {
         handler.post {
-            if (!finished.get()) guarded {
-                compositor?.let {
-                    it.place(layout.content)
-                    display?.resize(layout.content.width, layout.content.height, densityDpi)
-                }
+            compositor?.place(layout.content) {
+                // The display is resized on the thread that also releases it.
+                handler.post { guarded { display?.resize(layout.content.width, layout.content.height, densityDpi) } }
             }
         }
     }
 
-    /** Runs [action] once everything asked of the capture so far is done. */
+    /** Runs [action] once the capture uses every layout it got so far. */
     fun afterPending(action: () -> Unit) {
-        if (!handler.post(action)) action()
+        val posted = handler.post {
+            compositor?.afterPending { if (!handler.post(action)) action() } ?: action()
+        }
+        if (!posted) action()
     }
 
     /** Starts once per connection: a car can announce its audio format more than once. */

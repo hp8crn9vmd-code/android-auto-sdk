@@ -43,18 +43,29 @@ internal class FrameCompositor(private val output: Surface, private val frameWid
         put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f)) // x, y, u, v
     }
 
-    /** Sets GL up and returns the surface to capture into. Its buffers have the size of [area]. */
+    /** Waits for GL to be set up and returns the surface to capture into. Its buffers have the size of [area]. */
     fun start(area: VideoArea): Surface = call {
         this.area = area
         setUp()
         checkNotNull(input)
     }
 
-    /** Moves the picture. The caller resizes the virtual display to match. */
-    fun place(area: VideoArea) = call {
-        this.area = area
-        texture?.setDefaultBufferSize(area.width, area.height)
-        draw()
+    /**
+     * Moves the picture, then calls [placed], where the caller resizes the virtual display to match. It does not
+     * wait: a swap in progress may need the encoder's thread, which is the one that calls this.
+     */
+    fun place(area: VideoArea, placed: () -> Unit) {
+        handler.post {
+            this.area = area
+            texture?.setDefaultBufferSize(area.width, area.height)
+            draw()
+            placed()
+        }
+    }
+
+    /** Runs [action] after everything asked so far, or at once if this has stopped. */
+    fun afterPending(action: () -> Unit) {
+        if (!handler.post(action)) action()
     }
 
     /** Encodes the last picture once more, so that a requested key frame comes even from a still screen. */
@@ -71,7 +82,7 @@ internal class FrameCompositor(private val output: Surface, private val frameWid
 
     private fun <T> call(action: () -> T): T {
         val task = FutureTask(action)
-        check(handler.post(task)) { "the frame compositor has stopped" }
+        handler.post(task)
         try {
             return task.get(CALL_WAIT_MS, TimeUnit.MILLISECONDS)
         } catch (error: ExecutionException) {
@@ -168,7 +179,7 @@ internal class FrameCompositor(private val output: Surface, private val frameWid
     }
 
     private companion object {
-        const val CALL_WAIT_MS = 5_000L
+        const val CALL_WAIT_MS = 20_000L // Loading a GL driver for the first time can be slow.
         const val RELEASE_WAIT_MS = 500L
         val ATTRIBUTES = listOf(0 to "aPos", 2 to "aUv")
         const val VERTEX = "attribute vec4 aPos; attribute vec4 aUv; uniform mat4 uTex; varying vec2 vUv;" +
