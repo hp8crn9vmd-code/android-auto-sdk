@@ -1,6 +1,9 @@
 package auto.phone.sdk
 
+import aap_protobuf.service.control.message.UpdateUiConfigRequestOuterClass.UpdateUiConfigRequest
 import aap_protobuf.service.inputsource.message.InputReportOuterClass.InputReport
+import aap_protobuf.service.media.shared.message.InsetsOuterClass.Insets
+import aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig
 import net.prototux.aare.aap.PhoneDescription
 import net.prototux.aare.aap.PhoneIdentity
 import net.prototux.aare.aap.SocketTransport
@@ -78,6 +81,31 @@ class ProjectionSessionTest {
                     socket.close()
                 }
             }
+        }
+    }
+
+    @Test
+    fun reportsMarginsAndTheirChangesWithMatchingTouch() {
+        fun ui(top: Int, bottom: Int) = UiConfig.newBuilder().setMargins(Insets.newBuilder().setTop(top).setBottom(bottom)).build()
+        val formats = LinkedBlockingQueue<VideoFormat>()
+        val layouts = LinkedBlockingQueue<VideoLayout>()
+        val touches = LinkedBlockingQueue<CarTouch>()
+        val focused = CountDownLatch(1)
+        SimulatedCar(object : ProjectionListener {
+            override fun onEvent(event: ProjectionEvent) = Unit
+            override fun onVideoFormat(session: ProjectionSession, format: VideoFormat) { formats.add(format) }
+            override fun onVideoLayout(layout: VideoLayout) { layouts.add(layout) }
+            override fun onCarTouch(touch: CarTouch) { touches.add(touch) }
+            override fun onVideoFocus(projected: Boolean) { if (projected) focused.countDown() }
+        }, unit = { HeadUnitSimulator(it, videoUiConfig = ui(60, 60)) }).use { car ->
+            assertEquals(VideoArea(0, 60, 1280, 600), formats.poll(8, TimeUnit.SECONDS)?.layout?.visible)
+            // The simulator's 1280x720 panel covers the 600 visible rows.
+            assertEquals(TouchMapper.Point(640f, 360f), touches.poll(5, TimeUnit.SECONDS)?.toFrame(640, 360))
+            assertTrue(focused.await(8, TimeUnit.SECONDS))
+            car.hu.updateUiConfig(UpdateUiConfigRequest.newBuilder().setUiConfig(ui(0, 120)).build())
+            assertEquals(VideoArea(0, 0, 1280, 600), layouts.poll(5, TimeUnit.SECONDS)?.visible)
+            assertEquals(TouchMapper.Point(640f, 300f), touches.poll(5, TimeUnit.SECONDS)?.toFrame(640, 360))
+            assertEquals(120, car.hu.uiConfigReplies.poll(5, TimeUnit.SECONDS)?.margins?.bottom)
         }
     }
 

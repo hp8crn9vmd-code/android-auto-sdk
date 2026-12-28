@@ -1,5 +1,6 @@
 package auto.phone.sdk
 
+import aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -43,6 +44,16 @@ object ScreenCapture {
                 listener.onVideoFormat(session, format)
             }
 
+            override fun onVideoLayout(layout: VideoLayout) {
+                capture.place(layout)
+                listener.onVideoLayout(layout)
+            }
+
+            override fun onUiConfig(config: UiConfig, applied: () -> Unit) {
+                // The car's answer waits until the capture uses the new layout.
+                listener.onUiConfig(config) { capture.afterPending(applied) }
+            }
+
             override fun onVideoFocus(projected: Boolean) {
                 if (projected) capture.requestKeyFrame()
                 listener.onVideoFocus(projected)
@@ -72,6 +83,8 @@ private class CaptureEncoder(
     private var display: VirtualDisplay? = null
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
+    private var compositor: FrameCompositor? = null
+    private var keyFrameDue = false
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -111,19 +124,38 @@ private class CaptureEncoder(
                 val target = encoder.createInputSurface()
                 surface = target
                 encoder.start()
+                val area = format.layout.content
+                val screen = FrameCompositor(target, format.width, format.height).also { compositor = it }.start(area)
                 val existing = display
                 if (existing == null) {
                     display = projection.createVirtualDisplay(
-                        "Android Auto projection", format.width, format.height, densityDpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target, null, handler,
+                        "Android Auto projection", area.width, area.height, densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, screen, null, handler,
                     ) ?: error("Android did not create a projection display")
                 } else {
                     // Android 14+ permits only one virtual display per MediaProjection consent.
-                    existing.resize(format.width, format.height, densityDpi)
-                    existing.surface = target
+                    existing.resize(area.width, area.height, densityDpi)
+                    existing.surface = screen
                 }
             }
         }
+    }
+
+    /** Moves the captured screen to a layout the car changed while streaming. */
+    fun place(layout: VideoLayout) {
+        handler.post {
+            if (!finished.get()) guarded {
+                compositor?.let {
+                    it.place(layout.content)
+                    display?.resize(layout.content.width, layout.content.height, densityDpi)
+                }
+            }
+        }
+    }
+
+    /** Runs [action] once everything asked of the capture so far is done. */
+    fun afterPending(action: () -> Unit) {
+        if (!handler.post(action)) action()
     }
 
     fun pause() {
@@ -134,14 +166,19 @@ private class CaptureEncoder(
 
     fun requestKeyFrame() {
         handler.post {
-            if (!finished.get()) guarded {
-                // Some devices reject a sync request right as their encoder enters a new state.
-                // Periodic key frames will still provide a recovery point.
-                runCatching {
-                    codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                }
-            }
+            val encoder = codec ?: return@post
+            keyFrameDue = true
+            askForKeyFrame(encoder, KEY_FRAME_TRIES)
         }
+    }
+
+    /** The next key frame would come with the next new picture, which a still screen never delivers. */
+    private fun askForKeyFrame(encoder: MediaCodec, tries: Int) {
+        if (finished.get() || codec !== encoder || !keyFrameDue || tries == 0) return
+        // Some devices reject a sync request right as their encoder enters a new state.
+        runCatching { encoder.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+        compositor?.redraw()
+        handler.postDelayed({ askForKeyFrame(encoder, tries - 1) }, KEY_FRAME_RETRY_MS)
     }
 
     fun finish() {
@@ -166,9 +203,12 @@ private class CaptureEncoder(
     private fun stopEncoder() {
         val previousCodec = codec
         val previousSurface = surface
+        val previousCompositor = compositor
         codec = null
         surface = null
+        compositor = null
         runCatching { display?.surface = null }
+        runCatching { previousCompositor?.release() }
         runCatching { previousCodec?.stop() }
         runCatching { previousCodec?.release() }
         runCatching { previousSurface?.release() }
@@ -204,7 +244,8 @@ private class CaptureEncoder(
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                         session.sendVideoConfig(bytes)
                     } else {
-                        session.sendVideo(bytes, info.presentationTimeUs.coerceAtLeast(0), info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                        val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                        if (session.sendVideo(bytes, info.presentationTimeUs.coerceAtLeast(0), keyFrame) && keyFrame) keyFrameDue = false
                     }
                 } finally {
                     encoder.releaseOutputBuffer(index, false)
@@ -230,6 +271,9 @@ private class CaptureEncoder(
         }
     }
 }
+
+private const val KEY_FRAME_TRIES = 5
+private const val KEY_FRAME_RETRY_MS = 500L
 
 /**
  * Configures an encoder with the baseline profile and a matching level. An encoder that refuses both

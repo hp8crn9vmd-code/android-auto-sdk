@@ -70,7 +70,15 @@ fun interface ProjectionListener {
     fun onVideoFormat(session: ProjectionSession, format: VideoFormat) {}
     fun onVideoFocus(projected: Boolean) {}
     fun onKeyFrameNeeded() {}
+    /**
+     * The picture's place in the frame changed while streaming; [onUiConfig] follows with the car's message.
+     * The first layout comes in the [VideoFormat].
+     */
+    fun onVideoLayout(layout: VideoLayout) {}
     fun onUiConfig(config: UiConfig, applied: () -> Unit) = applied()
+    /** Maps touches of the current layout. Called after each [onVideoFormat] and [onVideoLayout] if the car has a touch panel. */
+    fun onCarTouch(touch: CarTouch) {}
+    /** The touch panel's size as the car declares it. Prefer [onCarTouch], which knows how to read it. */
     fun onTouchSurface(width: Int, height: Int) {}
     fun onInput(report: InputReport) {}
     fun onAudioFormat(stream: AudioStreamType, format: AudioConfiguration) {}
@@ -112,6 +120,7 @@ class ProjectionSession private constructor(
         var timeout: ScheduledFuture<*>? = null
         var session: AapSession? = null
         @Volatile var video: VideoChannel? = null
+        @Volatile var touchPanel: Pair<Int, Int>? = null
         @Volatile var audio: Map<AudioStreamType, AudioChannel> = emptyMap()
         @Volatile var mic: MicrophoneChannel? = null
     }
@@ -249,12 +258,21 @@ class ProjectionSession private constructor(
                 selectVideoConfiguration(configs, preferred, config.maxVideoPixels, config.maxVideoFps)
 
             override fun onVideoStart(index: Int, config: VideoConfiguration) = deliver(attempt) {
-                listener.onVideoFormat(this@ProjectionSession, checkNotNull(VideoFormat.from(config)))
+                val format = checkNotNull(VideoFormat.from(config))
+                listener.onVideoFormat(this@ProjectionSession, format)
+                carTouch(attempt, format.layout)?.let(listener::onCarTouch)
             }
             override fun onVideoFocus(projected: Boolean) = deliver(attempt) { listener.onVideoFocus(projected) }
             override fun onKeyFrameNeeded() = deliver(attempt) { listener.onKeyFrameNeeded() }
-            override fun onUiConfig(config: UiConfig, applied: () -> Unit) = deliver(attempt) {
-                listener.onUiConfig(config, applied)
+            override fun onUiConfig(config: UiConfig, applied: () -> Unit) {
+                val layout = attempt.video?.chosen?.let { VideoFormat.from(it) }?.layout
+                deliver(attempt) {
+                    if (layout != null) {
+                        listener.onVideoLayout(layout)
+                        carTouch(attempt, layout)?.let(listener::onCarTouch)
+                    }
+                    listener.onUiConfig(config, applied)
+                }
             }
         })
         attempt.video = video
@@ -277,6 +295,7 @@ class ProjectionSession private constructor(
                 val input = InputChannel(service, object : InputChannel.Listener {
                     override fun onInput(report: InputReport) = deliver(attempt) { listener.onInput(report) }
                 })
+                input.touchScreen?.let { if (attempt.touchPanel == null) attempt.touchPanel = it.width to it.height }
                 input.touchScreen?.takeIf { it.width > 0 && it.height > 0 }?.let { screen ->
                     deliver(attempt) { listener.onTouchSurface(screen.width, screen.height) }
                 }
@@ -307,6 +326,12 @@ class ProjectionSession private constructor(
                 }
             }
         }
+    }
+
+    private fun carTouch(attempt: Attempt, layout: VideoLayout): CarTouch? {
+        val (width, height) = attempt.touchPanel ?: return null
+        val native = attempt.video?.configs?.let(VideoFormat::largestVisible) ?: layout.visible
+        return CarTouch(layout, width, height, native.width, native.height)
     }
 
     private fun deliver(attempt: Attempt, callback: () -> Unit) {

@@ -98,10 +98,33 @@ val session = ProjectionSession.start(route, config, object : ProjectionListener
 ```
 
 The listener runs on an SDK worker, in order. Post UI operations to the
-main thread and return quickly. Use `onTouchSurface` to obtain reported
-touch dimensions. `TouchMapper` maps a letterboxed viewport to your
-content. The host owns gesture state and should cancel active gestures
-on focus loss, retry, and close. The SDK delivers raw input reports.
+main thread and return quickly. The host owns gesture state and should
+cancel active gestures on focus loss, retry, and close. The SDK delivers
+raw input reports.
+
+### Margins and touch
+
+A car can show less than the whole video frame. A 1920x720 screen, for
+example, can ask for 1920x1080 frames with 360 rows of margin.
+`VideoFormat.layout` gives the part the car shows (`visible`) and the part
+that also stays clear of what the car draws on top (`content`). Encode the
+whole frame and keep your UI inside `content`. `onVideoLayout` reports a
+change during the stream.
+
+`onCarTouch` supplies the matching touch mapper after each format and
+layout. Pass it the raw coordinates from an input report. `toFrame` returns
+a point in the video frame. `toScreen` returns a point on a phone screen
+shown by `ScreenCapture`, or null beside it:
+
+```kotlin
+override fun onCarTouch(touch: CarTouch) { carTouch = touch }
+
+override fun onInput(report: InputReport) {
+    val pointer = report.touchEvent.pointerDataList.firstOrNull() ?: return
+    val point = carTouch.toScreen(pointer.x, pointer.y, screenWidth, screenHeight) ?: return
+    // Dispatch it to your UI.
+}
+```
 
 For an app with an existing encoder, send Annex B AVC access units with
 `sendVideo(data, presentationTimeUs, keyFrame)`. Honor the chosen dimensions
@@ -134,7 +157,8 @@ val session = ScreenCapture.start(
 
 `ScreenCapture` owns that consented projection and its AVC encoder. It
 reuses one virtual display across retries to honor Android 14+ consent
-rules. This helper captures video. If your app already owns its desktop
+rules. The screen is drawn into the layout's `content` area, so margins do
+not cut it. This helper captures video. If your app already owns its desktop
 surface, as NewEra does, use the encoded-frame API. Audio capture and
 application input dispatch remain in the host.
 
