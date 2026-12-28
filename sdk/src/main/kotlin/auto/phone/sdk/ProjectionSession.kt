@@ -11,6 +11,7 @@ import aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig
 import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioStreamType
 import aap_protobuf.service.media.sink.message.DisplayTypeOuterClass.DisplayType
 import aap_protobuf.service.media.sink.message.VideoConfigurationOuterClass.VideoConfiguration
+import aap_protobuf.service.navigationstatus.message.NavigationStatusOuterClass.NavigationStatus.NavigationStatusEnum
 import aap_protobuf.service.sensorsource.message.SensorBatchOuterClass.SensorBatch
 import net.prototux.aare.aap.AapLog
 import net.prototux.aare.aap.AapSession
@@ -23,7 +24,9 @@ import net.prototux.aare.aap.ServiceChannel
 import net.prototux.aare.aap.Transport
 import net.prototux.aare.aap.channels.AudioChannel
 import net.prototux.aare.aap.channels.InputChannel
+import net.prototux.aare.aap.channels.MediaPlaybackChannel
 import net.prototux.aare.aap.channels.MicrophoneChannel
+import net.prototux.aare.aap.channels.NavigationStatusChannel
 import net.prototux.aare.aap.channels.SensorChannel
 import net.prototux.aare.aap.channels.VideoChannel
 import java.io.Closeable
@@ -50,6 +53,10 @@ class ProjectionConfig(
     val connectTimeoutMs: Long = 75_000,
     val retries: Int = 0,
     val log: AapLog = SilentLog,
+    /** Open the car's navigation status channel, for [ProjectionSession.showGuidance]. */
+    val carNavigation: Boolean = false,
+    /** Open the car's media status channel, for [ProjectionSession.showNowPlaying]. */
+    val carNowPlaying: Boolean = false,
 ) {
     init {
         require(pins == null || !peerKey.isNullOrBlank())
@@ -85,6 +92,8 @@ fun interface ProjectionListener {
     fun onInput(report: InputReport) {}
     fun onAudioFormat(stream: AudioStreamType, format: AudioConfiguration) {}
     fun onAudioFocus(focus: AudioFocusNotification) {}
+    /** The car can show guidance. Called once per connection, before [ProjectionEvent.Connected]. */
+    fun onNavigationDisplay(display: NavigationDisplay) {}
     fun onMicrophoneFormat(format: AudioConfiguration?) {}
     fun onMicrophoneOpened(open: Boolean) {}
     fun onMicrophonePcm(bytes: ByteArray, timestampUs: Long) {}
@@ -114,6 +123,11 @@ class ProjectionSession private constructor(
     private var current: Attempt? = null // control thread only
     @Volatile private var active: Attempt? = null
     @Volatile private var state: ProjectionEvent = ProjectionEvent.Connecting(1, route.kind)
+    // What the car should show, kept for a reconnect; control thread only.
+    private var guidance: Guidance? = null
+    private var track: NowPlaying? = null
+    private var playback: PlaybackState? = null
+    private var playbackSetNs = 0L
     private val enabledAudio = config.audioStreams.toSet()
 
     private class Attempt(val number: Int) {
@@ -125,6 +139,9 @@ class ProjectionSession private constructor(
         @Volatile var touchPanel: Pair<Int, Int>? = null
         @Volatile var audio: Map<AudioStreamType, AudioChannel> = emptyMap()
         @Volatile var mic: MicrophoneChannel? = null
+        @Volatile var navigation: NavigationStatusChannel? = null
+        @Volatile var nowPlaying: MediaPlaybackChannel? = null
+        var navigationStatus: NavigationStatusEnum? = null // control thread only
         /** Whether the car lets media play; null until it answers a request. */
         @Volatile var mediaFocus: Boolean? = null
     }
@@ -205,6 +222,64 @@ class ProjectionSession private constructor(
         }
     }
 
+    /**
+     * Shows the next turn on the car's own displays, if the car has them and [ProjectionConfig.carNavigation] is set.
+     * Send every change; the SDK keeps to the car's rate limit. The last state is sent again after a reconnect,
+     * as it is for [showNowPlaying] and [showPlayback].
+     */
+    fun showGuidance(guidance: Guidance) = post {
+        this.guidance = guidance
+        active?.let(::sendGuidance)
+    }
+
+    /** The route is being worked out again: the car stops showing the old turn. The next guidance ends this. */
+    fun showRerouting() = post {
+        guidance ?: return@post
+        active?.let { navigationStatus(it, NavigationStatusEnum.REROUTING) }
+    }
+
+    fun endGuidance() = post {
+        guidance ?: return@post
+        guidance = null
+        active?.let { navigationStatus(it, NavigationStatusEnum.INACTIVE) }
+    }
+
+    /** Shows the track on the car's own displays, if the car has them and [ProjectionConfig.carNowPlaying] is set. */
+    fun showNowPlaying(track: NowPlaying) = post {
+        this.track = track
+        active?.let(::sendTrack)
+    }
+
+    /** Send it when playback starts, stops or jumps, and about once a second while playing if the car should show progress. */
+    fun showPlayback(playback: PlaybackState) = post {
+        this.playback = playback
+        playbackSetNs = System.nanoTime()
+        active?.let(::sendPlayback)
+    }
+
+    private fun sendGuidance(attempt: Attempt) {
+        val channel = attempt.navigation?.takeIf { it.opened } ?: return
+        val step = guidance ?: return
+        if (attempt.navigationStatus != NavigationStatusEnum.ACTIVE) navigationStatus(attempt, NavigationStatusEnum.ACTIVE)
+        channel.update(step.state(), step.position(), step.turnEvent(channel.wantsImages), step.distanceEvent())
+    }
+
+    private fun navigationStatus(attempt: Attempt, status: NavigationStatusEnum) {
+        val channel = attempt.navigation?.takeIf { it.opened } ?: return
+        if (attempt.navigationStatus == status) return
+        attempt.navigationStatus = status
+        channel.status(status)
+    }
+
+    private fun sendTrack(attempt: Attempt) {
+        track?.let { track -> attempt.nowPlaying?.takeIf { it.opened }?.metadata(track.message()) }
+    }
+
+    private fun sendPlayback(attempt: Attempt) {
+        val seconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - playbackSetNs).toInt()
+        playback?.let { playback -> attempt.nowPlaying?.takeIf { it.opened }?.status(playback.after(seconds).message()) }
+    }
+
     override fun close() {
         if (!stopRequested.compareAndSet(false, true)) return
         post {
@@ -244,6 +319,9 @@ class ProjectionSession private constructor(
                 callbacks = object : AapSession.Callbacks {
                     override fun onServiceDiscovery(session: AapSession, response: ServiceDiscoveryResponse) = channels(attempt, response)
                     override fun onRunning(session: AapSession) = deliver(attempt) {
+                        sendGuidance(attempt)
+                        sendTrack(attempt)
+                        sendPlayback(attempt)
                         emit(ProjectionEvent.Connected(session.headUnitVersion))
                     }
                     override fun onAudioFocus(session: AapSession, notification: AudioFocusNotification) {
@@ -330,6 +408,21 @@ class ProjectionSession private constructor(
                 add(input)
             }
             addAll(attempt.audio.values)
+            if (config.carNavigation) {
+                services.firstOrNull { it.hasNavigationStatusService() }?.let { service ->
+                    val navigation = NavigationStatusChannel(service)
+                    attempt.navigation = navigation
+                    add(navigation)
+                    val image = navigation.imageOptions.takeIf { navigation.wantsImages }
+                    val display = NavigationDisplay(image?.width?.usableImageSize(), image?.height?.usableImageSize())
+                    deliver(attempt) { listener.onNavigationDisplay(display) }
+                }
+            }
+            if (config.carNowPlaying) {
+                services.firstOrNull { it.hasMediaPlaybackService() }?.let { service ->
+                    add(MediaPlaybackChannel(service).also { attempt.nowPlaying = it })
+                }
+            }
             if (config.carSensors) {
                 services.firstOrNull { it.hasSensorSourceService() }?.let { service ->
                     add(SensorChannel(service, object : SensorChannel.Listener {
@@ -445,6 +538,9 @@ internal fun letsMediaPlay(focus: AudioFocusStateType): Boolean = when (focus) {
 }
 
 internal fun retryDelay(attempt: Int): Long = (250L shl (attempt - 1).coerceIn(0, 5))
+
+/** A car can ask for images without a usable size. */
+private fun Int.usableImageSize() = if (this in 1..1024) this else 64
 
 private const val MAX_CODEC_CONFIG = 64 * 1024
 private const val MAX_VIDEO_FRAME = 4 * 1024 * 1024

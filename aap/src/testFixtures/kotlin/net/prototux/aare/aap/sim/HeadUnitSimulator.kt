@@ -64,6 +64,9 @@ import aap_protobuf.service.sensorsource.message.SensorOuterClass.Sensor
 import aap_protobuf.service.sensorsource.message.SensorRequestOuterClass.SensorRequest
 import aap_protobuf.service.sensorsource.message.SensorResponseOuterClass.SensorResponse
 import aap_protobuf.service.sensorsource.message.SensorTypeOuterClass.SensorType
+import aap_protobuf.service.mediaplayback.message.MediaPlaybackMetadataOuterClass.MediaPlaybackMetadata
+import aap_protobuf.service.mediaplayback.message.MediaPlaybackStatusOuterClass.MediaPlaybackStatus
+import aap_protobuf.service.navigationstatus.message.NavigationCurrentPositionOuterClass.NavigationCurrentPosition
 import aap_protobuf.service.mediaplayback.MediaPlaybackStatusServiceOuterClass.MediaPlaybackStatusService
 import aap_protobuf.shared.MessageStatusOuterClass.MessageStatus
 import com.google.protobuf.MessageLite
@@ -77,6 +80,7 @@ import net.prototux.aare.aap.FrameReader
 import net.prototux.aare.aap.FrameWriter
 import net.prototux.aare.aap.InputMsg
 import net.prototux.aare.aap.MediaMsg
+import net.prototux.aare.aap.MediaPlaybackMsg
 import net.prototux.aare.aap.NavStatusMsg
 import net.prototux.aare.aap.SensorMsg
 import net.prototux.aare.aap.Transport
@@ -188,6 +192,11 @@ class HeadUnitSimulator(
     val navTurns = LinkedBlockingQueue<NavigationNextTurnEvent>()
     /** Navigation statuses the phone sent, in order. */
     val navStatuses = LinkedBlockingQueue<NavigationStatus.NavigationStatusEnum>()
+    /** Where the next turn is, as the phone sent it, in order. */
+    val navPositions = LinkedBlockingQueue<NavigationCurrentPosition>()
+    /** Tracks and playback states the phone sent, in order. */
+    val tracks = LinkedBlockingQueue<MediaPlaybackMetadata>()
+    val playbackStates = LinkedBlockingQueue<MediaPlaybackStatus>()
     /** Bluetooth pairing requests the phone sent, in order. */
     val pairingRequests = LinkedBlockingQueue<BluetoothPairingRequest>()
     /** Bluetooth authentication results the phone sent, in order. */
@@ -257,8 +266,13 @@ class HeadUnitSimulator(
             }
             navStatus -> when (m.id) {
                 NavStatusMsg.STATE -> navStates.add(NavigationState.parseFrom(m.bodyBytes()))
+                NavStatusMsg.CURRENT_POSITION -> navPositions.add(NavigationCurrentPosition.parseFrom(m.bodyBytes()))
                 NavStatusMsg.TURN_EVENT -> navTurns.add(NavigationNextTurnEvent.parseFrom(m.bodyBytes()))
                 NavStatusMsg.STATUS -> navStatuses.add(NavigationStatus.parseFrom(m.bodyBytes()).status)
+            }
+            playback -> when (m.id) {
+                MediaPlaybackMsg.METADATA -> tracks.add(MediaPlaybackMetadata.parseFrom(m.bodyBytes()))
+                MediaPlaybackMsg.STATUS -> playbackStates.add(MediaPlaybackStatus.parseFrom(m.bodyBytes()))
             }
             bluetooth -> when (m.id) {
                 BluetoothMsg.PAIRING_REQUEST -> pairingRequests.add(BluetoothPairingRequest.parseFrom(m.bodyBytes()))

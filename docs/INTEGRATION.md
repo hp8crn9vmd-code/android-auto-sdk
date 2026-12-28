@@ -134,7 +134,27 @@ and frame rate, and request a fresh key frame when focus returns.
 Enable audio streams explicitly in `ProjectionConfig`. Feed PCM in the
 reported format after the stream and focus are ready. Use the car microphone
 only after enabling the channel and asking for it with `requestMicrophone`.
-Navigation and other low-level channel handlers are available in `:aap`.
+Other low-level channel handlers are available in `:aap`.
+
+### Guidance and media on the car's own displays
+
+Set `carNavigation` or `carNowPlaying` in `ProjectionConfig` to open those
+channels on cars that have them. Then, from any thread:
+
+```kotlin
+session.showGuidance(Guidance(
+    NavigationType.TURN_NORMAL_LEFT, road = "Main Street", instruction = "Turn left",
+    distance = TravelDistance(350.0, DistanceUnits.METERS), secondsToTurn = 25,
+))
+session.endGuidance()
+
+session.showNowPlaying(NowPlaying("Song", "Artist", "Album", durationSeconds = 200))
+session.showPlayback(PlaybackState(MediaPlaybackStatus.State.PLAYING, positionSeconds = 42))
+```
+
+The SDK keeps to the car's rate limit, converts guidance for older cars, and
+sends the last state again after a reconnect. `onNavigationDisplay` gives the
+size of turn image a cluster wants, if any. Images must be PNG.
 
 ## Optional Android screen capture
 

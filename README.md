@@ -9,7 +9,7 @@ an Android screen with the user's MediaProjection consent.
 | Module | Artifact | Purpose |
 | --- | --- | --- |
 | [`:aap`](aap) | `auto.phone:aap:0.1.0` | Pure Kotlin/JVM protocol engine. AAP framing, TLS, service discovery, media and input channels, WPP bootstrap and Protobuf definitions. |
-| [`:sdk`](sdk) | `auto.phone:android-auto-sdk:0.1.0` | Android AAR. USB accessory, TCP and native wireless routes, session lifecycle, AVC/PCM APIs, screen capture, input reports, and optional car sensors/mic. |
+| [`:sdk`](sdk) | `auto.phone:android-auto-sdk:0.1.0` | Android AAR. USB accessory, TCP and native wireless routes, session lifecycle, AVC/PCM APIs, screen capture, input reports, guidance and media status for the car's displays, and optional car sensors/mic. |
 
 ## Build
 
@@ -46,8 +46,9 @@ The protocol engine and Gradle wrapper were extracted from [AARE at
 `9a82bb0`](https://github.com/prototux/AARE/tree/9a82bb056faf87413f98d423982bdc592669ccd6).
 The standalone build and peer-authentication behavior were adapted for this
 SDK. The project is distributed under the [GNU GPL v3](LICENSE).
-The margin and touch rules (`VideoLayout`, `CarTouch`) and the timing of
-captured sound (`PlaybackFeed`) are adapted from
+The margin and touch rules (`VideoLayout`, `CarTouch`), the timing of
+captured sound (`PlaybackFeed`) and the guidance messages (`Guidance`) are
+adapted from
 [AARE at `56ffb52`](https://github.com/prototux/AARE), and the GL drawing in
 `FrameCompositor` from DroidCar, Copyright (C) 2026 ezn24. Both are under the
 GPL.
