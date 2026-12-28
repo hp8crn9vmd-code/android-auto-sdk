@@ -2,6 +2,7 @@ package auto.phone.sdk
 
 import aap_protobuf.service.control.message.AudioFocusNotificationOuterClass.AudioFocusNotification
 import aap_protobuf.service.control.message.AudioFocusRequestTypeOuterClass.AudioFocusRequestType
+import aap_protobuf.service.control.message.AudioFocusStateTypeOuterClass.AudioFocusStateType
 import aap_protobuf.service.control.message.ServiceDiscoveryResponseOuterClass.ServiceDiscoveryResponse
 import aap_protobuf.service.inputsource.message.InputReportOuterClass.InputReport
 import aap_protobuf.service.media.shared.message.AudioConfigurationOuterClass.AudioConfiguration
@@ -17,6 +18,7 @@ import net.prototux.aare.aap.PhoneDescription
 import net.prototux.aare.aap.PhoneIdentity
 import net.prototux.aare.aap.PinRefusal
 import net.prototux.aare.aap.PinStore
+import net.prototux.aare.aap.Priority
 import net.prototux.aare.aap.ServiceChannel
 import net.prototux.aare.aap.Transport
 import net.prototux.aare.aap.channels.AudioChannel
@@ -123,6 +125,8 @@ class ProjectionSession private constructor(
         @Volatile var touchPanel: Pair<Int, Int>? = null
         @Volatile var audio: Map<AudioStreamType, AudioChannel> = emptyMap()
         @Volatile var mic: MicrophoneChannel? = null
+        /** Whether the car lets media play; null until it answers a request. */
+        @Volatile var mediaFocus: Boolean? = null
     }
 
     fun diagnostics(): ProjectionDiagnostics {
@@ -165,6 +169,29 @@ class ProjectionSession private constructor(
         synchronized(audio) {
             if (!audio.hasRoom) return false
             return audio.sendPcm(mediaPayload(pcm), MEDIA_PREFIX, pcm.size, presentationTimeUs)
+        }
+    }
+
+    /** The current attempt's media stream with the focus around it, for playback capture. */
+    internal fun playbackSink(): PlaybackSink? {
+        val attempt = active ?: return null
+        val session = attempt.session ?: return null
+        val audio = attempt.audio[AudioStreamType.AUDIO_STREAM_MEDIA] ?: return null
+        return object : PlaybackSink {
+            override val granted get() = attempt.mediaFocus
+            override val started get() = audio.started
+            override val hasRoom get() = audio.hasRoom
+            override fun requestFocus(playing: Boolean) {
+                if (!playing || attempt.mediaFocus != true) attempt.mediaFocus = null
+                // A release follows the stream's STOP and the sound still queued before it.
+                if (playing) session.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_GAIN)
+                else session.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_RELEASE, Priority.AUDIO)
+            }
+            override fun start() = synchronized(audio) { audio.startPlayback() }
+            override fun stop() = synchronized(audio) { audio.stopPlayback() }
+            override fun send(pcm: ByteArray, presentationTimeUs: Long) {
+                synchronized(audio) { audio.sendPcm(mediaPayload(pcm), MEDIA_PREFIX, pcm.size, presentationTimeUs) }
+            }
         }
     }
 
@@ -219,8 +246,9 @@ class ProjectionSession private constructor(
                     override fun onRunning(session: AapSession) = deliver(attempt) {
                         emit(ProjectionEvent.Connected(session.headUnitVersion))
                     }
-                    override fun onAudioFocus(session: AapSession, notification: AudioFocusNotification) = deliver(attempt) {
-                        listener.onAudioFocus(notification)
+                    override fun onAudioFocus(session: AapSession, notification: AudioFocusNotification) {
+                        attempt.mediaFocus = letsMediaPlay(notification.focusState)
+                        deliver(attempt) { listener.onAudioFocus(notification) }
                     }
                     override fun onClosed(session: AapSession, reason: String, error: Throwable?) {
                         post {
@@ -408,6 +436,12 @@ internal fun classify(error: Throwable): CloseReason {
         chain.any { it is IOException } -> CloseReason.CONNECTION_LOST
         else -> CloseReason.ERROR
     }
+}
+
+internal fun letsMediaPlay(focus: AudioFocusStateType): Boolean = when (focus) {
+    AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN, AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN_TRANSIENT,
+    AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN_MEDIA_ONLY, AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS_TRANSIENT_CAN_DUCK -> true
+    else -> false
 }
 
 internal fun retryDelay(attempt: Int): Long = (250L shl (attempt - 1).coerceIn(0, 5))

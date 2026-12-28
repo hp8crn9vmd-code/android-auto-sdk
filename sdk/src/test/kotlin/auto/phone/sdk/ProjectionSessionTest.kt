@@ -2,12 +2,15 @@ package auto.phone.sdk
 
 import aap_protobuf.service.control.message.UpdateUiConfigRequestOuterClass.UpdateUiConfigRequest
 import aap_protobuf.service.inputsource.message.InputReportOuterClass.InputReport
+import aap_protobuf.service.media.shared.message.AudioConfigurationOuterClass.AudioConfiguration
 import aap_protobuf.service.media.shared.message.InsetsOuterClass.Insets
 import aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig
+import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioStreamType
 import net.prototux.aare.aap.PhoneDescription
 import net.prototux.aare.aap.PhoneIdentity
 import net.prototux.aare.aap.SocketTransport
 import net.prototux.aare.aap.loopbackPhone
+import net.prototux.aare.aap.pcm.PcmFormat
 import net.prototux.aare.aap.pinPeer
 import net.prototux.aare.aap.sim.HeadUnitSimulator
 import org.junit.Assert.assertArrayEquals
@@ -106,6 +109,33 @@ class ProjectionSessionTest {
             assertEquals(VideoArea(0, 0, 1280, 600), layouts.poll(5, TimeUnit.SECONDS)?.visible)
             assertEquals(TouchMapper.Point(640f, 300f), touches.poll(5, TimeUnit.SECONDS)?.toFrame(640, 360))
             assertEquals(120, car.hu.uiConfigReplies.poll(5, TimeUnit.SECONDS)?.margins?.bottom)
+        }
+    }
+
+    @Test
+    fun playsCapturedSoundAfterTheCarGrantsFocus() {
+        val ready = CountDownLatch(1)
+        SimulatedCar(object : ProjectionListener {
+            override fun onEvent(event: ProjectionEvent) = Unit
+            override fun onAudioFormat(stream: AudioStreamType, format: AudioConfiguration) { ready.countDown() }
+        }, config = { hu ->
+            ProjectionConfig(identity, PhoneDescription("Phone", "SDK"), pins = pinPeer(hu.huCert.certificate), peerKey = "loopback",
+                audioStreams = setOf(AudioStreamType.AUDIO_STREAM_MEDIA))
+        }).use { car ->
+            assertTrue(ready.await(8, TimeUnit.SECONDS))
+            val sink = checkNotNull(car.session.playbackSink())
+            val feed = PlaybackFeed(sink, PcmFormat(48_000, 2)) { System.nanoTime() / 1_000_000 }
+            var time = 0L
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (car.hu.audioChunks.get() < 10 && System.nanoTime() < end) {
+                feed.offer(ByteArray(feed.chunkBytes) { 100 }, time)
+                time += 42_667
+                Thread.sleep(10)
+            }
+            assertTrue("sound reached the car", car.hu.audioChunks.get() >= 10)
+            assertEquals(true, sink.granted)
+            feed.end()
+            assertEquals(false, sink.started)
         }
     }
 

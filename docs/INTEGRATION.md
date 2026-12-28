@@ -158,9 +158,16 @@ val session = ScreenCapture.start(
 `ScreenCapture` owns that consented projection and its AVC encoder. It
 reuses one virtual display across retries to honor Android 14+ consent
 rules. The screen is drawn into the layout's `content` area, so margins do
-not cut it. This helper captures video. If your app already owns its desktop
-surface, as NewEra does, use the encoded-frame API. Audio capture and
-application input dispatch remain in the host.
+not cut it. If your app already owns its desktop surface, as NewEra does,
+use the encoded-frame API. Application input dispatch remains in the host.
+
+To send what the phone's apps play as well, pass `playbackAudio = true`,
+include `AUDIO_STREAM_MEDIA` in `ProjectionConfig.audioStreams`, and hold the
+`RECORD_AUDIO` permission. The SDK then opens the car's media stream when
+sound starts and gives audio focus back after three seconds of silence, so
+do not control that stream or its focus yourself. Android leaves out calls
+and apps that forbid capture, and the phone's own speaker keeps playing. An
+audio failure is reported to `onCaptureError` without ending the video.
 
 Call `session.close()` to finish. It is idempotent and sends an orderly
 goodbye for an established session. Retry is opt-in and applies to link

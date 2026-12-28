@@ -31,8 +31,8 @@ Start with the [integration guide](docs/INTEGRATION.md) for the SDK API,
 permissions, certificate trust, and NewEra-style encoded-frame integration.
 Video is H.264. The application can supply PCM audio and receive car
 microphone PCM on supported head units. The built-in screen-capture helper
-captures video. The host controls video content, audio capture and input
-dispatch.
+captures video and, if asked, the sound of the phone's apps. The host
+controls video content and input dispatch.
 
 The protocol and SDK test suites use a simulated head unit. USB accessory
 and native wireless routes require validation on the Android device and
@@ -46,7 +46,8 @@ The protocol engine and Gradle wrapper were extracted from [AARE at
 `9a82bb0`](https://github.com/prototux/AARE/tree/9a82bb056faf87413f98d423982bdc592669ccd6).
 The standalone build and peer-authentication behavior were adapted for this
 SDK. The project is distributed under the [GNU GPL v3](LICENSE).
-The margin and touch rules (`VideoLayout`, `CarTouch`) are adapted from
+The margin and touch rules (`VideoLayout`, `CarTouch`) and the timing of
+captured sound (`PlaybackFeed`) are adapted from
 [AARE at `56ffb52`](https://github.com/prototux/AARE), and the GL drawing in
 `FrameCompositor` from DroidCar, Copyright (C) 2026 ezn24. Both are under the
 GPL.

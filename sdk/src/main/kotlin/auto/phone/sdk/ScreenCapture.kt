@@ -1,6 +1,8 @@
 package auto.phone.sdk
 
+import aap_protobuf.service.media.shared.message.AudioConfigurationOuterClass.AudioConfiguration
 import aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig
+import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioStreamType
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -11,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
+import net.prototux.aare.aap.pcm.PcmFormat
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -18,6 +21,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Transfers ownership of the MediaProjection to the returned session. One capture can span transport retries.
  */
 object ScreenCapture {
+    /**
+     * [playbackAudio] also sends what the phone's apps play to the car. It needs the RECORD_AUDIO permission and
+     * [AudioStreamType.AUDIO_STREAM_MEDIA] in [ProjectionConfig.audioStreams], and the SDK then handles that
+     * stream and its audio focus. Android leaves out apps that forbid capture, and the phone's own speaker keeps
+     * playing. If audio fails, [onCaptureError] is called and the video goes on; a video failure ends the session.
+     */
     fun start(
         projection: MediaProjection,
         densityDpi: Int,
@@ -25,9 +34,11 @@ object ScreenCapture {
         config: ProjectionConfig,
         listener: ProjectionListener,
         bitRate: Int = 5_000_000,
+        playbackAudio: Boolean = false,
         onCaptureError: (Exception) -> Unit = {},
     ): ProjectionSession {
         require(densityDpi > 0 && bitRate > 0)
+        require(!playbackAudio || AudioStreamType.AUDIO_STREAM_MEDIA in config.audioStreams) { "enable the media audio stream" }
         val capture = CaptureEncoder(projection, densityDpi, bitRate, onCaptureError)
         val session = ProjectionSession.start(route, config, object : ProjectionListener by listener {
             override fun onEvent(event: ProjectionEvent) {
@@ -59,6 +70,11 @@ object ScreenCapture {
                 listener.onVideoFocus(projected)
             }
 
+            override fun onAudioFormat(stream: AudioStreamType, format: AudioConfiguration) {
+                if (playbackAudio && stream == AudioStreamType.AUDIO_STREAM_MEDIA) capture.captureAudio(format)
+                listener.onAudioFormat(stream, format)
+            }
+
             override fun onKeyFrameNeeded() {
                 capture.requestKeyFrame()
                 listener.onKeyFrameNeeded()
@@ -85,6 +101,7 @@ private class CaptureEncoder(
     private var surface: Surface? = null
     private var compositor: FrameCompositor? = null
     private var keyFrameDue = false
+    private var audio: PlaybackCapture? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -158,8 +175,29 @@ private class CaptureEncoder(
         if (!handler.post(action)) action()
     }
 
+    /** Starts once per connection: a car can announce its audio format more than once. */
+    fun captureAudio(format: AudioConfiguration) {
+        handler.post {
+            if (finished.get() || audio != null) return@post
+            val sink = session?.playbackSink() ?: return@post
+            try {
+                require(format.numberOfBits == 16) { "the car wants ${format.numberOfBits}-bit audio" }
+                val pcm = PcmFormat(format.samplingRate, format.numberOfChannels)
+                audio = PlaybackCapture(projection, sink, pcm) { error -> runCatching { onError(error) } }
+            } catch (error: IllegalArgumentException) {
+                runCatching { onError(error) }
+            }
+        }
+    }
+
+    private fun stopAudio() {
+        audio?.stop()
+        audio = null
+    }
+
     fun pause() {
         handler.post {
+            stopAudio()
             if (!finished.get()) guarded { stopEncoder() }
         }
     }
@@ -184,6 +222,7 @@ private class CaptureEncoder(
     fun finish() {
         if (!finished.compareAndSet(false, true)) return
         handler.post {
+            stopAudio()
             runCatching { stopEncoder() }
             runCatching { display?.release() }
             display = null
